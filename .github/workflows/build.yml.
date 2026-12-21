@@ -1,5 +1,3 @@
-Toque em copiar no bloco, cole no GitHub e confirme.
-
 name: APK do DZ
 on: [push, workflow_dispatch]
 
