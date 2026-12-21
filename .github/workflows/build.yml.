@@ -408,4 +408,77 @@ jobs:
                   val prefs = getSharedPreferences("dz", MODE_PRIVATE)
                   val p = limpar(pergunta)
                   val aula = Regex("quando eu (?:disser|falar) (.+) responda (.+)").find(p)
-           
+                             if (aula != null) {
+                      val (frase, resposta) = aula.destructured
+                      prefs.edit().putString("m_$frase", resposta).apply()
+                      return encerrar("Aprendi!")
+                  }
+                  if (p.contains("vou te ensinar")) {
+                      emAula = true
+                      return continuar("Pode ensinar. Quando acabar, diga fim da aula.")
+                  }
+                  if (p.contains("esqueca as aulas")) {
+                      prefs.edit().remove("regras").apply()
+                      return encerrar("Aulas apagadas")
+                  }
+                  prefs.getString("m_$p", null)?.let { return encerrar(it) }
+                  val chave = prefs.getString("chave", null) ?: return encerrar("Falta a chave da API")
+                  pensando = true
+                  mostrar("Pensando...")
+                  thread {
+                      val resposta = try { perguntar(this, pergunta, chave) }
+                          catch (e: Exception) { "Não consegui acessar a IA. ${e.message?.take(60)}" }
+                      Handler(Looper.getMainLooper()).post {
+                          pensando = false
+                          if (ligado) encerrar(resposta)
+                      }
+                  }
+              }
+
+              override fun onPartialResult(h: String?) {}
+              override fun onResult(h: String?) = ouvir(h)
+              override fun onFinalResult(h: String?) {}
+              override fun onError(e: Exception?) { mostrar("Erro: ${e?.message}") }
+              override fun onTimeout() {}
+
+              override fun onDestroy() {
+                  ligado = false
+                  google?.destroy()
+                  principal.removeCallbacksAndMessages(null)
+                  escuta?.shutdown()
+                  voz?.shutdown()
+              }
+          }
+
+          fun perguntar(ctx: android.content.Context, pergunta: String, chave: String): String {
+              val c = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
+                  .openConnection() as HttpURLConnection
+              c.connectTimeout = 15000
+              c.readTimeout = 30000
+              c.doOutput = true
+              c.setRequestProperty("Content-Type", "application/json")
+              c.setRequestProperty("x-goog-api-key", chave)
+              val texto = "Você é o DZ, um assistente de voz. Seu dono é o Huriel, escrito com H. Responda em português, em até 2 frases, sem formatação. " +
+                  "Siga o que o dono ensinou:\n" +
+                  ctx.getSharedPreferences("dz", 0).getString("regras", "") +
+                  "Pergunta: $pergunta"
+              val partes = JSONArray().put(JSONObject().put("text", texto))
+              val corpo = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", partes)))
+              c.outputStream.use { it.write(corpo.toString().toByteArray()) }
+              if (c.responseCode != 200) return "Erro ${c.responseCode} na IA"
+              return JSONObject(c.inputStream.bufferedReader().readText())
+                  .getJSONArray("candidates").getJSONObject(0).getJSONObject("content")
+                  .getJSONArray("parts").getJSONObject(0).getString("text")
+          }
+          EOF
+      - name: Baixar a voz em portugues
+        run: |
+          curl -fL -o m.zip https://alphacephei.com/vosk/models/vosk-model-small-pt-0.3.zip
+          unzip -q m.zip
+          mv vosk-model-small-pt-0.3 app/src/main/assets/model-pt
+          echo dz1 > app/src/main/assets/model-pt/uuid
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DZ-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
