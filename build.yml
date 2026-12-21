@@ -1,0 +1,287 @@
+name: APK do DZ
+on: [push, workflow_dispatch]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Criar o projeto
+        run: |
+          mkdir -p app/src/main/java/com/dz/app app/src/main/assets
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          echo 'android.useAndroidX=true' > gradle.properties
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+          }
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.dz.app'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.dz.app'
+                  minSdk 26
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          dependencies {
+              implementation 'net.java.dev.jna:jna:5.13.0@aar'
+              implementation 'com.alphacephei:vosk-android:0.3.47'
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>
+            <application android:label="DZ" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".DzService" android:foregroundServiceType="microphone"/>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/dz/app/MainActivity.kt <<'EOF'
+          package com.dz.app
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.os.Bundle
+          import android.view.Gravity
+          import android.widget.*
+
+          class MainActivity : Activity() {
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  val prefs = getSharedPreferences("dz", MODE_PRIVATE)
+                  val campo = EditText(this).apply {
+                      hint = "Cole sua chave da API (uma vez)"
+                      inputType = 129
+                  }
+                  val botao = Button(this).apply { text = "Ligar o DZ" }
+                  botao.setOnClickListener {
+                      val chave = campo.text.toString().trim()
+                      if (chave.isNotEmpty()) prefs.edit().putString("chave", chave).apply()
+                      ligar()
+                  }
+                  setContentView(LinearLayout(this).apply {
+                      gravity = Gravity.CENTER
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(48, 48, 48, 48)
+                      addView(campo)
+                      addView(botao)
+                  })
+              }
+              private fun ligar() {
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO,
+                          "android.permission.POST_NOTIFICATIONS"), 1)
+                      return
+                  }
+                  startForegroundService(Intent(this, DzService::class.java))
+                  Toast.makeText(this, "DZ ligado", Toast.LENGTH_SHORT).show()
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/dz/app/DzService.kt <<'EOF'
+          package com.dz.app
+          import android.app.*
+          import android.content.Intent
+          import android.os.IBinder
+          import android.speech.tts.TextToSpeech
+          import java.text.Normalizer
+          import java.util.Locale
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import android.os.Handler
+          import android.os.Looper
+          import kotlin.concurrent.thread
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import org.vosk.Recognizer
+          import org.vosk.android.*
+
+          class DzService : Service(), RecognitionListener {
+              private var voz: TextToSpeech? = null
+              private var escuta: SpeechService? = null
+              private var esperandoAte = 0L
+              private var pensando = false
+              private var emAula = false
+              private var ligado = false
+              private val nome = Regex("""\bola (de ?z\w*|dz|dizer|dez)\b""")
+
+              override fun onBind(i: Intent?): IBinder? = null
+
+              private fun aviso(texto: String): Notification {
+                  val parar = PendingIntent.getService(this, 0,
+                      Intent(this, DzService::class.java).setAction("PARAR"), PendingIntent.FLAG_IMMUTABLE)
+                  return Notification.Builder(this, "dz")
+                      .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                      .setContentTitle("DZ").setContentText(texto).setOnlyAlertOnce(true)
+                      .addAction(Notification.Action.Builder(null, "Desligar", parar).build())
+                      .build()
+              }
+              private fun mostrar(texto: String) =
+                  getSystemService(NotificationManager::class.java).notify(1, aviso(texto))
+
+              override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
+                  if (i?.action == "PARAR") { stopSelf(); return START_NOT_STICKY }
+                  if (ligado) return START_NOT_STICKY
+                  ligado = true
+                  getSystemService(NotificationManager::class.java).createNotificationChannel(
+                      NotificationChannel("dz", "DZ", NotificationManager.IMPORTANCE_LOW))
+                  startForeground(1, aviso("Carregando..."))
+                  voz = TextToSpeech(this) { voz?.language = Locale("pt", "BR") }
+                  StorageService.unpack(this, "model-pt", "model", { modelo ->
+                      if (ligado) {
+                          escuta = SpeechService(Recognizer(modelo, 16000f), 16000f)
+                          escuta?.startListening(this)
+                          mostrar("Diga: Olá DZ")
+                      }
+                  }, { erro -> mostrar("Erro: ${erro.message}") })
+                  return START_NOT_STICKY
+              }
+
+              private fun limpar(t: String) = Normalizer.normalize(t.lowercase(), Normalizer.Form.NFD)
+                  .replace(Regex("\\p{M}"), "").trim()
+
+              private fun falar(t: String) {
+                  mostrar(t)
+                  voz?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "dz")
+              }
+
+              private fun ouvir(json: String?) {
+                  val texto = JSONObject(json ?: return).optString("text")
+                  if (texto.isBlank() || pensando || voz?.isSpeaking == true) return
+                  mostrar("Ouvi: $texto")
+                  if (emAula) {
+                      if (limpar(texto).contains("fim da aula")) {
+                          emAula = false
+                          return falar("Aula encerrada. Vou lembrar.")
+                      }
+                      val prefs = getSharedPreferences("dz", MODE_PRIVATE)
+                      val regras = prefs.getString("regras", "") + "- " + texto + "\n"
+                      prefs.edit().putString("regras", regras).apply()
+                      return falar("Anotado")
+                  }
+                  val achou = nome.find(limpar(texto))
+                  val agora = System.currentTimeMillis()
+                  if (achou != null) {
+                      val resto = texto.drop(achou.range.last + 1).trim()
+                      if (resto.isEmpty()) {
+                          esperandoAte = agora + 12000
+                          falar("Sim?")
+                      } else responder(resto)
+                  } else if (agora < esperandoAte) {
+                      esperandoAte = 0
+                      responder(texto)
+                  }
+              }
+
+              private fun responder(pergunta: String) {
+                  val prefs = getSharedPreferences("dz", MODE_PRIVATE)
+                  val p = limpar(pergunta)
+                  val aula = Regex("quando eu (?:disser|falar) (.+) responda (.+)").find(p)
+                  if (aula != null) {
+                      val (frase, resposta) = aula.destructured
+                      prefs.edit().putString("m_$frase", resposta).apply()
+                      return falar("Aprendi!")
+                  }
+                  if (p.contains("vou te ensinar")) {
+                      emAula = true
+                      return falar("Pode ensinar. Quando acabar, diga fim da aula.")
+                  }
+                  if (p.contains("esqueca as aulas")) {
+                      prefs.edit().remove("regras").apply()
+                      return falar("Aulas apagadas")
+                  }
+                  prefs.getString("m_$p", null)?.let { return falar(it) }
+                  val chave = prefs.getString("chave", null) ?: return falar("Falta a chave da API")
+                  pensando = true
+                  mostrar("Pensando...")
+                  thread {
+                      val resposta = try { perguntar(pergunta, chave) }
+                          catch (e: Exception) { "Não consegui acessar a IA. ${e.message?.take(60)}" }
+                      Handler(Looper.getMainLooper()).post {
+                          pensando = false
+                          if (ligado) falar(resposta)
+                      }
+                  }
+              }
+
+              private fun perguntar(pergunta: String, chave: String): String {
+                  val c = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
+                      .openConnection() as HttpURLConnection
+                  c.connectTimeout = 15000
+                  c.readTimeout = 30000
+                  c.doOutput = true
+                  c.setRequestProperty("Content-Type", "application/json")
+                  c.setRequestProperty("x-goog-api-key", chave)
+                  val texto = "Você é o DZ, um assistente de voz. Responda em português, em até 2 frases, sem formatação. " +
+                      "Siga o que o dono ensinou:\n" +
+                      getSharedPreferences("dz", MODE_PRIVATE).getString("regras", "") +
+                      "Pergunta: $pergunta"
+                  val partes = JSONArray().put(JSONObject().put("text", texto))
+                  val corpo = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", partes)))
+                  c.outputStream.use { it.write(corpo.toString().toByteArray()) }
+                  if (c.responseCode != 200) return "Erro ${c.responseCode} na IA"
+                  return JSONObject(c.inputStream.bufferedReader().readText())
+                      .getJSONArray("candidates").getJSONObject(0).getJSONObject("content")
+                      .getJSONArray("parts").getJSONObject(0).getString("text")
+              }
+              override fun onPartialResult(h: String?) {}
+              override fun onResult(h: String?) = ouvir(h)
+              override fun onFinalResult(h: String?) {}
+              override fun onError(e: Exception?) { mostrar("Erro: ${e?.message}") }
+              override fun onTimeout() {}
+
+              override fun onDestroy() {
+                  ligado = false
+                  escuta?.shutdown()
+                  voz?.shutdown()
+              }
+          }
+          EOF
+      - name: Baixar a voz em portugues
+        run: |
+          curl -fL -o m.zip https://alphacephei.com/vosk/models/vosk-model-small-pt-0.3.zip
+          unzip -q m.zip
+          mv vosk-model-small-pt-0.3 app/src/main/assets/model-pt
+          echo dz1 > app/src/main/assets/model-pt/uuid
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DZ-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
