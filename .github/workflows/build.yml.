@@ -1,3 +1,5 @@
+Toque em copiar no bloco, cole no GitHub e confirme.
+
 name: APK do DZ
 on: [push, workflow_dispatch]
 
@@ -407,8 +409,7 @@ jobs:
               private fun responder(pergunta: String) {
                   val prefs = getSharedPreferences("dz", MODE_PRIVATE)
                   val p = limpar(pergunta)
-                  val aula = Regex("quando eu (?:disser|falar) (.+) responda (.+)").find(p)
-                             if (aula != null) {
+                  val aula = Regex("quando eu (?:                  if (aula != null) {
                       val (frase, resposta) = aula.destructured
                       prefs.edit().putString("m_$frase", resposta).apply()
                       return encerrar("Aprendi!")
