@@ -60,7 +60,10 @@ jobs:
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
             <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-            <queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>
+            <queries>
+              <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+              <intent><action android:name="android.speech.RecognitionService"/></intent>
+            </queries>
             <application android:label="DZ" android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
@@ -127,6 +130,9 @@ jobs:
           import java.net.URL
           import android.os.Handler
           import android.os.Looper
+          import android.os.Bundle
+          import android.speech.RecognizerIntent
+          import android.speech.SpeechRecognizer
           import kotlin.concurrent.thread
           import org.json.JSONArray
           import org.json.JSONObject
@@ -136,11 +142,13 @@ jobs:
           class DzService : Service(), RecognitionListener {
               private var voz: TextToSpeech? = null
               private var escuta: SpeechService? = null
-              private var esperandoAte = 0L
+              private var google: SpeechRecognizer? = null
+              private var falhas = 0
+              private val principal = Handler(Looper.getMainLooper())
               private var pensando = false
               private var emAula = false
               private var ligado = false
-              private val nome = Regex("""\bola (de ?z\w*|dz|dizer|dez)\b""")
+              private val nome = Regex("""\bola\b""")
 
               override fun onBind(i: Intent?): IBinder? = null
 
@@ -182,32 +190,77 @@ jobs:
                   voz?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "dz")
               }
 
+              private fun depois(acao: () -> Unit) {
+                  principal.postDelayed({
+                      if (ligado) { if (voz?.isSpeaking == true) depois(acao) else acao() }
+                  }, 700)
+              }
+
+              private fun voltar() {
+                  escuta?.startListening(this)
+                  mostrar("Diga: Olá DZ")
+              }
+
+              private fun encerrar(t: String) {
+                  falar(t)
+                  depois { voltar() }
+              }
+
+              private fun continuar(t: String) {
+                  falar(t)
+                  depois { ouvirGoogle() }
+              }
+
               private fun ouvir(json: String?) {
                   val texto = JSONObject(json ?: return).optString("text")
-                  if (texto.isBlank() || pensando || voz?.isSpeaking == true) return
-                  mostrar("Ouvi: $texto")
-                  if (emAula) {
-                      if (limpar(texto).contains("fim da aula")) {
-                          emAula = false
-                          return falar("Aula encerrada. Vou lembrar.")
+                  if (pensando || !nome.containsMatchIn(limpar(texto))) return
+                  escuta?.stop()
+                  falhas = 0
+                  continuar("Sim?")
+              }
+
+              private fun ouvirGoogle() {
+                  google?.destroy()
+                  google = SpeechRecognizer.createSpeechRecognizer(this)
+                  google?.setRecognitionListener(object : android.speech.RecognitionListener {
+                      override fun onResults(r: Bundle?) {
+                          val texto = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                          falhas = 0
+                          if (texto.isNullOrBlank()) voltar() else processar(texto)
                       }
-                      val prefs = getSharedPreferences("dz", MODE_PRIVATE)
-                      val regras = prefs.getString("regras", "") + "- " + texto + "\n"
-                      prefs.edit().putString("regras", regras).apply()
-                      return falar("Anotado")
+                      override fun onError(erro: Int) {
+                          mostrar("Google não entendeu (erro $erro)")
+                          falhas++
+                          if (emAula && falhas < 3) depois { ouvirGoogle() }
+                          else {
+                              emAula = false
+                              encerrar("Não entendi")
+                          }
+                      }
+                      override fun onReadyForSpeech(b: Bundle?) { mostrar("Pode falar...") }
+                      override fun onBeginningOfSpeech() {}
+                      override fun onRmsChanged(v: Float) {}
+                      override fun onBufferReceived(b: ByteArray?) {}
+                      override fun onEndOfSpeech() {}
+                      override fun onPartialResults(b: Bundle?) {}
+                      override fun onEvent(t: Int, b: Bundle?) {}
+                  })
+                  google?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                      .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                      .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR"))
+              }
+
+              private fun processar(texto: String) {
+                  mostrar("Ouvi: $texto")
+                  if (!emAula) return responder(texto)
+                  if (limpar(texto).contains("fim da aula")) {
+                      emAula = false
+                      return encerrar("Aula encerrada. Vou lembrar.")
                   }
-                  val achou = nome.find(limpar(texto))
-                  val agora = System.currentTimeMillis()
-                  if (achou != null) {
-                      val resto = texto.drop(achou.range.last + 1).trim()
-                      if (resto.isEmpty()) {
-                          esperandoAte = agora + 12000
-                          falar("Sim?")
-                      } else responder(resto)
-                  } else if (agora < esperandoAte) {
-                      esperandoAte = 0
-                      responder(texto)
-                  }
+                  val prefs = getSharedPreferences("dz", MODE_PRIVATE)
+                  val regras = prefs.getString("regras", "") + "- " + texto + "\n"
+                  prefs.edit().putString("regras", regras).apply()
+                  continuar("Anotado")
               }
 
               private fun responder(pergunta: String) {
@@ -217,18 +270,18 @@ jobs:
                   if (aula != null) {
                       val (frase, resposta) = aula.destructured
                       prefs.edit().putString("m_$frase", resposta).apply()
-                      return falar("Aprendi!")
+                      return encerrar("Aprendi!")
                   }
                   if (p.contains("vou te ensinar")) {
                       emAula = true
-                      return falar("Pode ensinar. Quando acabar, diga fim da aula.")
+                      return continuar("Pode ensinar. Quando acabar, diga fim da aula.")
                   }
                   if (p.contains("esqueca as aulas")) {
                       prefs.edit().remove("regras").apply()
-                      return falar("Aulas apagadas")
+                      return encerrar("Aulas apagadas")
                   }
-                  prefs.getString("m_$p", null)?.let { return falar(it) }
-                  val chave = prefs.getString("chave", null) ?: return falar("Falta a chave da API")
+                  prefs.getString("m_$p", null)?.let { return encerrar(it) }
+                  val chave = prefs.getString("chave", null) ?: return encerrar("Falta a chave da API")
                   pensando = true
                   mostrar("Pensando...")
                   thread {
@@ -236,7 +289,7 @@ jobs:
                           catch (e: Exception) { "Não consegui acessar a IA. ${e.message?.take(60)}" }
                       Handler(Looper.getMainLooper()).post {
                           pensando = false
-                          if (ligado) falar(resposta)
+                          if (ligado) encerrar(resposta)
                       }
                   }
               }
@@ -249,7 +302,7 @@ jobs:
                   c.doOutput = true
                   c.setRequestProperty("Content-Type", "application/json")
                   c.setRequestProperty("x-goog-api-key", chave)
-                  val texto = "Você é o DZ, um assistente de voz. Responda em português, em até 2 frases, sem formatação. " +
+                  val texto = "Você é o DZ, um assistente de voz. Seu dono é o Huriel, escrito com H. Responda em português, em até 2 frases, sem formatação. " +
                       "Siga o que o dono ensinou:\n" +
                       getSharedPreferences("dz", MODE_PRIVATE).getString("regras", "") +
                       "Pergunta: $pergunta"
@@ -269,6 +322,8 @@ jobs:
 
               override fun onDestroy() {
                   ligado = false
+                  google?.destroy()
+                  principal.removeCallbacksAndMessages(null)
                   escuta?.shutdown()
                   voz?.shutdown()
               }
