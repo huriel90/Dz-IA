@@ -86,176 +86,197 @@ jobs:
           package com.dz.app
           import android.Manifest
           import android.animation.ObjectAnimator
-          import android.animation.PropertyValuesHolder
           import android.animation.ValueAnimator
           import android.app.Activity
+          import android.app.AlertDialog
           import android.content.Intent
           import android.content.pm.PackageManager
           import android.graphics.Color
           import android.graphics.drawable.GradientDrawable
           import android.os.Build
           import android.os.Bundle
-          import android.speech.tts.TextToSpeech
           import android.view.*
           import android.widget.*
-          import java.util.Locale
           import kotlin.concurrent.thread
 
           class MainActivity : Activity() {
-              private var voz: TextToSpeech? = null
               private val historico = mutableListOf<String>()
               private lateinit var conversa: LinearLayout
               private lateinit var rolagem: ScrollView
-              private val roxo = Color.parseColor("#7C3AED")
-              private val escuro = Color.parseColor("#2E1A4F")
+              private val prefs by lazy { getSharedPreferences("dz", MODE_PRIVATE) }
 
-              private fun forma(cor: Int) = GradientDrawable().apply { setColor(cor); cornerRadius = 48f }
-
-              private fun botao(rotulo: String, acao: () -> Unit) = Button(this).apply {
-                  text = rotulo
-                  isAllCaps = false
-                  setTextColor(Color.WHITE)
-                  background = forma(roxo)
-                  setOnTouchListener { v, e ->
-                      val s = if (e.action == MotionEvent.ACTION_DOWN) 0.9f else 1f
-                      v.animate().scaleX(s).scaleY(s).setDuration(120).start()
-                      false
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+              private fun cor(c: String) = Color.parseColor(c)
+              private fun forma(c: String) = GradientDrawable().apply { setColor(cor(c)); cornerRadius = dp(24).toFloat() }
+              private fun texto(t: String, tam: Float) = TextView(this).apply { text = t; textSize = tam; setTextColor(Color.WHITE) }
+              private fun redondo(t: String, c: String, acao: () -> Unit) = texto(t, 20f).apply {
+                  gravity = Gravity.CENTER
+                  background = forma(c)
+                  setOnClickListener {
+                      animate().scaleX(0.8f).scaleY(0.8f).setDuration(80).withEndAction {
+                          animate().scaleX(1f).scaleY(1f).setDuration(80).start()
+                      }.start()
+                      acao()
                   }
-                  setOnClickListener { acao() }
+              }
+              private fun entrar(v: View, atraso: Long = 0) {
+                  v.alpha = 0f
+                  v.translationY = dp(24).toFloat()
+                  v.animate().alpha(1f).translationY(0f).setStartDelay(atraso).setDuration(300).start()
+              }
+              private fun descer() = rolagem.post { rolagem.fullScroll(View.FOCUS_DOWN) }
+
+              private fun inicio() {
+                  conversa.removeAllViews()
+                  historico.clear()
+                  val ola = texto("Como posso ajudar,\nHuriel?", 28f).apply { gravity = Gravity.CENTER; setPadding(0, dp(100), 0, dp(24)) }
+                  conversa.addView(ola, LinearLayout.LayoutParams(-1, -2))
+                  entrar(ola)
+                  listOf("Me conte uma curiosidade", "Me dê uma ideia de projeto", "Me motive hoje").forEachIndexed { i, s ->
+                      val chip = redondo(s, "#2A2140") { enviar(s) }.apply { textSize = 15f; setPadding(dp(16), dp(12), dp(16), dp(12)) }
+                      conversa.addView(chip, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+                      entrar(chip, 100L * (i + 1))
+                  }
               }
 
-              private fun campoTexto(dica: String) = EditText(this).apply {
-                  hint = dica
-                  setTextColor(Color.WHITE)
-                  setHintTextColor(Color.LTGRAY)
-                  background = forma(escuro)
-                  setPadding(40, 28, 40, 28)
-              }
-
-              private fun balao(texto: String, meu: Boolean): TextView {
-                  val t = TextView(this).apply {
-                      text = texto
-                      textSize = 16f
-                      setTextColor(Color.WHITE)
-                      background = forma(if (meu) roxo else escuro)
-                      setPadding(36, 24, 36, 24)
-                      alpha = 0f
-                      animate().alpha(1f).setDuration(300).start()
-                  }
-                  conversa.addView(t, LinearLayout.LayoutParams(-2, -2).apply {
-                      gravity = if (meu) Gravity.END else Gravity.START
-                      topMargin = 16
+              private fun mensagem(t: String, minha: Boolean): TextView {
+                  val v = texto(t, 16f)
+                  v.setLineSpacing(0f, 1.2f)
+                  if (minha) {
+                      v.background = forma("#5B2BC4")
+                      v.setPadding(dp(16), dp(10), dp(16), dp(10))
+                      v.maxWidth = (resources.displayMetrics.widthPixels * 0.8).toInt()
+                  } else v.setTextIsSelectable(true)
+                  conversa.addView(v, LinearLayout.LayoutParams(-2, -2).apply {
+                      gravity = if (minha) Gravity.END else Gravity.START
+                      topMargin = dp(18)
                   })
-                  rolagem.post { rolagem.fullScroll(View.FOCUS_DOWN) }
-                  return t
+                  entrar(v)
+                  descer()
+                  return v
               }
 
-              override fun onCreate(b: Bundle?) {
-                  super.onCreate(b)
-                  val prefs = getSharedPreferences("dz", MODE_PRIVATE)
-                  voz = TextToSpeech(this) {}
-
-                  val logo = ImageView(this).apply { setImageResource(R.drawable.logo) }
-                  ObjectAnimator.ofPropertyValuesHolder(logo,
-                      PropertyValuesHolder.ofFloat("scaleX", 1f, 1.12f),
-                      PropertyValuesHolder.ofFloat("scaleY", 1f, 1.12f)).apply {
-                      duration = 1200
+              private fun enviar(p: String) {
+                  val k = prefs.getString("chave", null) ?: return pedirChave()
+                  if (historico.isEmpty()) conversa.removeAllViews()
+                  mensagem(p, true)
+                  val espera = mensagem("● ● ●", false)
+                  val pulso = ObjectAnimator.ofFloat(espera, "alpha", 1f, 0.2f).apply {
+                      duration = 500
+                      startDelay = 300
                       repeatCount = ValueAnimator.INFINITE
                       repeatMode = ValueAnimator.REVERSE
                       start()
                   }
-                  val chave = campoTexto("Cole a chave da API").apply { inputType = 129 }
-                  if (prefs.getString("chave", null) != null) chave.visibility = View.GONE
-
-                  val topo = LinearLayout(this)
-                  fun por(v: View) = topo.addView(v, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(6, 16, 6, 0) })
-                  por(botao("Ligar") {
-                      val c = chave.text.toString().trim()
-                      if (c.isNotEmpty()) prefs.edit().putString("chave", c).apply()
-                      ligar()
-                  })
-                  por(botao("Desligar") { stopService(Intent(this, DzService::class.java)) })
-                  por(botao("Voz") {
-                      val vozes = voz?.voices?.filter { it.locale.language == "pt" && it.locale.country == "BR" }
-                          ?.sortedBy { it.name }.orEmpty()
-                      if (vozes.isEmpty()) balao("Nenhuma voz pt-BR encontrada", false)
-                      else {
-                          val i = (vozes.indexOfFirst { it.name == prefs.getString("voz", "") } + 1) % vozes.size
-                          prefs.edit().putString("voz", vozes[i].name).apply()
-                          voz?.let { aplicarVoz(it, this) }
-                          voz?.speak("Olá Huriel, esta é a voz ${i + 1}.", TextToSpeech.QUEUE_FLUSH, null, "t")
-                      }
-                  })
-                  por(botao("Chave") { chave.visibility = if (chave.visibility == View.GONE) View.VISIBLE else View.GONE })
-
-                  conversa = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                  rolagem = ScrollView(this).apply { addView(conversa) }
-                  val entrada = campoTexto("Escreva para o DZ")
-                  val enviar = botao("Enviar") {
-                      val p = entrada.text.toString().trim()
-                      val k = prefs.getString("chave", null)
-                      if (p.isEmpty()) return@botao
-                      if (k == null) { balao("Cole a chave e toque em Ligar", false); return@botao }
-                      entrada.setText("")
-                      balao(p, true)
-                      val espera = balao("Pensando...", false)
-                      historico.add("Huriel: $p")
-                      val contexto = historico.takeLast(7).joinToString("\n")
-                      thread {
-                          val r = try { perguntar(this, contexto, k) } catch (e: Exception) { "Sem conexão com a IA" }
-                          runOnUiThread {
-                              espera.text = r
-                              historico.add("DZ: $r")
-                              rolagem.post { rolagem.fullScroll(View.FOCUS_DOWN) }
-                          }
+                  historico.add("Huriel: $p")
+                  val contexto = historico.takeLast(7).joinToString("\n")
+                  thread {
+                      val r = try { perguntar(this, contexto, k) } catch (e: Exception) { "Sem conexão com a IA" }
+                      runOnUiThread {
+                          pulso.cancel()
+                          espera.alpha = 1f
+                          espera.text = r
+                          historico.add("DZ: $r")
+                          descer()
                       }
                   }
-                  val baixo = LinearLayout(this).apply {
+              }
+
+              private fun pedirChave() {
+                  val campo = EditText(this).apply { hint = "Cole a chave da API"; inputType = 129 }
+                  AlertDialog.Builder(this).setTitle("Chave da API").setView(campo)
+                      .setPositiveButton("Salvar") { _, _ ->
+                          val c = campo.text.toString().trim()
+                          if (c.isNotEmpty()) prefs.edit().putString("chave", c).apply()
+                      }
+                      .setNegativeButton("Cancelar", null).show()
+              }
+
+              private fun menu(ancora: View) {
+                  val m = PopupMenu(this, ancora)
+                  val vozes = listOf("Kore", "Puck", "Charon", "Fenrir", "Aoede")
+                  listOf("Trocar voz", "Desligar voz", "Chave da API", "Nova conversa").forEach { m.menu.add(it) }
+                  m.setOnMenuItemClickListener {
+                      when (it.title.toString()) {
+                          "Trocar voz" -> {
+                              val nova = vozes[(vozes.indexOf(prefs.getString("vozia", "Kore")) + 1) % vozes.size]
+                              prefs.edit().putString("vozia", nova).apply()
+                              Toast.makeText(this, "Voz: $nova", Toast.LENGTH_SHORT).show()
+                          }
+                          "Desligar voz" -> stopService(Intent(this, DzService::class.java))
+                          "Chave da API" -> pedirChave()
+                          else -> inicio()
+                      }
+                      true
+                  }
+                  m.show()
+              }
+
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  window.statusBarColor = cor("#170B2E")
+                  window.navigationBarColor = cor("#0D0D12")
+                  val mais = texto("⋮", 26f).apply { setPadding(dp(16), dp(4), dp(8), dp(4)); setOnClickListener { menu(it) } }
+                  val topo = LinearLayout(this).apply {
+                      gravity = Gravity.CENTER_VERTICAL
+                      addView(ImageView(context).apply { setImageResource(R.drawable.logo) }, LinearLayout.LayoutParams(dp(36), dp(36)))
+                      addView(texto("  DZ", 20f), LinearLayout.LayoutParams(0, -2, 1f))
+                      addView(mais)
+                  }
+                  conversa = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, dp(16)) }
+                  rolagem = ScrollView(this).apply { addView(conversa) }
+                  val entrada = EditText(this).apply {
+                      hint = "Pergunte ao DZ"
+                      setTextColor(Color.WHITE)
+                      setHintTextColor(Color.GRAY)
+                      background = null
+                      maxLines = 4
+                      setPadding(dp(16), dp(12), dp(8), dp(12))
+                  }
+                  val barra = LinearLayout(this).apply {
+                      gravity = Gravity.BOTTOM
+                      background = forma("#24222E")
+                      setPadding(dp(4), dp(4), dp(6), dp(4))
                       addView(entrada, LinearLayout.LayoutParams(0, -2, 1f))
-                      addView(enviar)
+                      addView(redondo("🎤", "#3A3650") { ligar() }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { rightMargin = dp(6) })
+                      addView(redondo("↑", "#7C3AED") {
+                          val p = entrada.text.toString().trim()
+                          if (p.isNotEmpty()) {
+                              if (prefs.getString("chave", null) != null) entrada.setText("")
+                              enviar(p)
+                          }
+                      }, LinearLayout.LayoutParams(dp(42), dp(42)))
                   }
                   val tela = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                          intArrayOf(Color.parseColor("#3B0764"), Color.parseColor("#0F0520")))
-                      addView(logo, LinearLayout.LayoutParams(-1, 260).apply { topMargin = 32 })
+                      background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(cor("#170B2E"), cor("#0D0D12")))
                       addView(topo)
-                      addView(chave, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 16 })
                       addView(rolagem, LinearLayout.LayoutParams(-1, 0, 1f))
-                      addView(baixo)
+                      addView(barra)
                   }
                   tela.setOnApplyWindowInsetsListener { v, w ->
                       if (Build.VERSION.SDK_INT >= 30) {
                           val i = w.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-                          v.setPadding(24, i.top, 24, i.bottom + 16)
-                      } else v.setPadding(24, 48, 24, 24)
+                          v.setPadding(dp(16), i.top + dp(8), dp(16), i.bottom + dp(8))
+                      } else v.setPadding(dp(16), dp(24), dp(16), dp(8))
                       w
                   }
                   setContentView(tela)
+                  inicio()
               }
 
               private fun ligar() {
                   if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                      requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO,
-                          "android.permission.POST_NOTIFICATIONS"), 1)
+                      requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, "android.permission.POST_NOTIFICATIONS"), 1)
                       return
                   }
                   startForegroundService(Intent(this, DzService::class.java))
-                  Toast.makeText(this, "DZ ligado", Toast.LENGTH_SHORT).show()
-              }
-
-              override fun onDestroy() {
-                  voz?.shutdown()
-                  super.onDestroy()
+                  Toast.makeText(this, "DZ ouvindo: diga Olá DZ", Toast.LENGTH_SHORT).show()
               }
           }
 
-          fun aplicarVoz(t: TextToSpeech, c: android.content.Context) {
-              t.language = Locale("pt", "BR")
-              val nome = c.getSharedPreferences("dz", 0).getString("voz", null)
-              t.voices?.firstOrNull { it.name == nome }?.let { t.voice = it }
-              t.setPitch(0.9f)
-              t.setSpeechRate(1.05f)
+          fun aplicarVoz(t: android.speech.tts.TextToSpeech, c: android.content.Context) {
+              t.language = java.util.Locale("pt", "BR")
           }
           EOF
           cat > app/src/main/java/com/dz/app/DzService.kt <<'EOF'
@@ -288,7 +309,7 @@ jobs:
               private var pensando = false
               private var emAula = false
               private var ligado = false
-              private val nome = Regex("""\bola\b""")
+              private val nome = Regex("""\bola d\w*""")
 
               override fun onBind(i: Intent?): IBinder? = null
 
@@ -325,16 +346,35 @@ jobs:
               private fun limpar(t: String) = Normalizer.normalize(t.lowercase(), Normalizer.Form.NFD)
                   .replace(Regex("\\p{M}"), "").trim()
 
+              @Volatile private var gerando = false
+              private var natural = false
+
               private fun falar(t: String) {
                   mostrar(t)
-                  voz?.let { aplicarVoz(it, this) }
-                  voz?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "dz")
+                  gerando = true
+                  natural = false
+                  thread {
+                      val ok = try { vozNatural(this, t) } catch (e: Exception) { false }
+                      principal.post {
+                          natural = ok
+                          if (!ok && ligado) {
+                              voz?.let { aplicarVoz(it, this) }
+                              voz?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "dz")
+                          }
+                          gerando = false
+                      }
+                  }
               }
 
-              private fun depois(acao: () -> Unit) {
+              private fun depois(comecou: Boolean = false, n: Int = 0, acao: () -> Unit) {
                   principal.postDelayed({
-                      if (ligado) { if (voz?.isSpeaking == true) depois(acao) else acao() }
-                  }, 700)
+                      if (ligado) {
+                          if (gerando) depois(false, 0, acao)
+                          else if (voz?.isSpeaking == true) depois(true, 0, acao)
+                          else if (natural || comecou || n >= 20) acao()
+                          else depois(false, n + 1, acao)
+                      }
+                  }, 100)
               }
 
               private fun voltar() {
@@ -357,7 +397,10 @@ jobs:
                   if (pensando || !nome.containsMatchIn(limpar(texto))) return
                   escuta?.stop()
                   falhas = 0
-                  continuar("Sim?")
+                  android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 80).let { bip ->
+                      bip.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 120)
+                      principal.postDelayed({ bip.release(); if (ligado) ouvirGoogle() }, 200)
+                  }
               }
 
               private fun ouvirGoogle() {
@@ -375,7 +418,7 @@ jobs:
                           if (emAula && falhas < 3) depois { ouvirGoogle() }
                           else {
                               emAula = false
-                              encerrar("Não entendi")
+                              voltar()
                           }
                       }
                       override fun onReadyForSpeech(b: Bundle?) { mostrar("Pode falar...") }
@@ -450,6 +493,8 @@ jobs:
               }
           }
 
+
+
           fun perguntar(ctx: android.content.Context, pergunta: String, chave: String): String {
               val c = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
                   .openConnection() as HttpURLConnection
@@ -458,7 +503,7 @@ jobs:
               c.doOutput = true
               c.setRequestProperty("Content-Type", "application/json")
               c.setRequestProperty("x-goog-api-key", chave)
-              val texto = "Você é o DZ, um assistente de voz. Seu dono é o Huriel, escrito com H. Responda em português, em até 2 frases, sem formatação. " +
+              val texto = "Você é o DZ, um assistente de voz. Seu dono é o Huriel, escrito com H. Responda em português, em 1 frase curta, sem formatação. " +
                   "Siga o que o dono ensinou:\n" +
                   ctx.getSharedPreferences("dz", 0).getString("regras", "") +
                   "Pergunta: $pergunta"
@@ -469,6 +514,41 @@ jobs:
               return JSONObject(c.inputStream.bufferedReader().readText())
                   .getJSONArray("candidates").getJSONObject(0).getJSONObject("content")
                   .getJSONArray("parts").getJSONObject(0).getString("text")
+          }
+
+          fun vozNatural(ctx: android.content.Context, fala: String): Boolean {
+              val prefs = ctx.getSharedPreferences("dz", 0)
+              val chave = prefs.getString("chave", null) ?: return false
+              val c = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent")
+                  .openConnection() as HttpURLConnection
+              c.connectTimeout = 8000
+              c.readTimeout = 20000
+              c.doOutput = true
+              c.setRequestProperty("Content-Type", "application/json")
+              c.setRequestProperty("x-goog-api-key", chave)
+              val voz = JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", prefs.getString("vozia", "Kore")))
+              val config = JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
+                  .put("speechConfig", JSONObject().put("voiceConfig", voz))
+              val partes = JSONArray().put(JSONObject().put("text", fala))
+              val corpo = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", partes)))
+                  .put("generationConfig", config)
+              c.outputStream.use { it.write(corpo.toString().toByteArray()) }
+              if (c.responseCode != 200) return false
+              val dados = JSONObject(c.inputStream.bufferedReader().readText())
+                  .getJSONArray("candidates").getJSONObject(0).getJSONObject("content")
+                  .getJSONArray("parts").getJSONObject(0).getJSONObject("inlineData").getString("data")
+              val som = android.util.Base64.decode(dados, android.util.Base64.DEFAULT)
+              val inicio = if (som.size > 44 && String(som, 0, 4) == "RIFF") 44 else 0
+              val tamanho = som.size - inicio
+              val faixa = android.media.AudioTrack(
+                  android.media.AudioManager.STREAM_MUSIC, 24000,
+                  android.media.AudioFormat.CHANNEL_OUT_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT,
+                  tamanho, android.media.AudioTrack.MODE_STATIC)
+              faixa.write(som, inicio, tamanho)
+              faixa.play()
+              Thread.sleep(tamanho / 48L + 200)
+              faixa.release()
+              return true
           }
           EOF
       - name: Baixar a voz em portugues
