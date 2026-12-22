@@ -257,7 +257,7 @@ jobs:
               t.setPitch(0.9f)
               t.setSpeechRate(1.05f)
           }
-          EOF         
+          EOF
           cat > app/src/main/java/com/dz/app/DzService.kt <<'EOF'
           package com.dz.app
           import android.app.*
